@@ -86,4 +86,52 @@ public class MiniRedisServerTest {
         assertFalse(serverThread.isAlive());
         assertInstanceOf(IOException.class, serverFailure.get());
     }
+    @Test
+    void clientCanContinueAfterCommandError() throws Exception {
+        CountDownLatch serverReady = new CountDownLatch(1);
+        AtomicInteger boundPort = new AtomicInteger(0);
+        MiniRedisServer server = new MiniRedisServer(0, serverReady, boundPort);
+        AtomicReference<Throwable> serverFailure = new AtomicReference<>();
+
+        String invalidRequest = "*1\r\n$7\r\nUNKNOWN\r\n";
+        String validRequest = "*3\r\n$3\r\nSET\r\n$4\r\nname\r\n$5\r\nGavin\r\n";
+
+        String expectedError =
+                "-ERR command not available / incorrect command\r\n";
+
+        Thread serverThread = new Thread(() -> {
+            try {
+                server.start();
+            } catch (IOException e) {
+                serverFailure.set(e);
+            }
+        });
+
+        serverThread.start();
+
+        assertTrue(serverReady.await(2, TimeUnit.SECONDS));
+
+        try (Socket client = new Socket("127.0.0.1", boundPort.get())) {
+            client.setSoTimeout(3000);
+
+            String errorResponse = sendCommand(
+                    client,
+                    invalidRequest,
+                    expectedError.getBytes(StandardCharsets.UTF_8).length
+            );
+
+            assertEquals(expectedError, errorResponse);
+
+            String validResponse = sendCommand(client, validRequest, 5);
+
+            assertEquals("+OK\r\n", validResponse);
+
+            client.shutdownOutput();
+        }
+
+        serverThread.join(2000);
+
+        assertFalse(serverThread.isAlive());
+        assertNull(serverFailure.get());
+    }
 }
